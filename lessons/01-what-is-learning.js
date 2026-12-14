@@ -4,7 +4,7 @@
 
 import { m, M } from '../js/tex.js';
 import { part, term, callout, widget, code } from '../js/ui.js';
-import { frame, panels, slider, toggle, button, readout, fmt, alpha, clamp, h } from '../js/widgets/kit.js';
+import { frame, panels, slider, toggle, button, segmented, readout, fmt, alpha, clamp, h, animate } from '../js/widgets/kit.js';
 import { Stage, Plot, line, dot, handleDot, label, star } from '../js/widgets/canvas.js';
 import { renderHeatmap, drawHeatmap } from '../js/widgets/heatmap.js';
 import { revision, moments, mseFromMoments, leastSquares } from '../js/lib/data.js';
@@ -261,6 +261,237 @@ function mountFitLine(host) {
 }
 
 /* ------------------------------------------------------------------------ */
+/* Widget: train a tiny model by random nudges, then ask it questions        */
+/* ------------------------------------------------------------------------ */
+
+function mountTrain(host) {
+  const mo = moments(revision);
+  const best = leastSquares(mo);
+  const bestLoss = mseFromMoments(mo, best.w, best.b);
+  const loss = (w, b) => mseFromMoments(mo, w, b);
+  const START = { w: -3, b: 85 };                       // a bad line: more revision, lower marks
+  const SIZES = { small: 0.1, medium: 0.35, large: 1.4 }; // largest nudge to w; b gets 5× (its range is wider)
+  const PATIENCE = 200;                                 // stop after this many useless nudges in a row
+  const PER_FRAME = 2;
+  const noise = () => Math.random() * 2 - 1; // uniform in [−1, 1]
+
+  const st = { size: 'medium', hours: 4.25 };
+  let anim = null;
+
+  const f = frame(host, {
+    title: 'Train a tiny model, then ask it',
+    wide: true,
+    onReset: reset,
+    caption: `<strong>Try this</strong><ol>
+      <li>Press <em>Train</em> and watch both panels. The line swings into place while its dot in parameter space walks downhill.</li>
+      <li>Watch the strip underneath. It logs every nudge in order, left to right and row by row: a tall green bar was kept, a short red one was undone. Early on most nudges help. Near the end almost none do, and after 200 misses in a row training stops.</li>
+      <li>Press <em>Reset</em>, then <em>Step</em> a few times to try one nudge at a time. The tried line shows green if it lowers the loss and red if it doesn't.</li>
+      <li>When training stops, drag the teal marker along the hours axis to ask the model about new students. Set it before training and you can watch the answer change as the model learns.</li>
+      <li>Train with <em>Large</em> nudges, then <em>Small</em>, and compare the strips. Large ones help fast at first, then almost all overshoot. Small ones are steady but slow.</li></ol>`,
+  });
+  const [left, right] = panels(f.stage, [
+    'The model and the data <span class="hint">drag the marker to ask</span>',
+    'Parameter space <span class="hint">the trail of kept nudges</span>',
+  ]);
+
+  const pData = new Plot({ x: [0, 10], y: [0, 100], pad: { l: 34, r: 10, t: 10, b: 26 } });
+  const pPar = new Plot({ x: W_RANGE, y: B_RANGE, pad: { l: 34, r: 10, t: 10, b: 26 } });
+  let hm = null;
+  let hmKey = '';
+  const sData = new Stage(left.body, { aspect: 0.82, minHeight: 250, maxHeight: 400, draw: drawData, label: 'Scatter plot of exam marks against hours of revision, with the line being trained and a marker to ask for a prediction' });
+  const sPar = new Stage(right.body, { aspect: 0.82, minHeight: 250, maxHeight: 400, draw: drawPar, label: 'Heatmap of the loss over slope and intercept, with the path the training takes' });
+
+  // A log of every nudge tried: one bar each, in order, left to right and row by row.
+  const strip = h('div', { class: 'nudge-strip' },
+    h('div', { class: 'panel-label', html: 'Every nudge tried, in order <span class="hint"><span class="key kept"></span>kept <span class="key undone"></span>undone</span>' }));
+  f.stage.append(strip);
+  const sStrip = new Stage(strip, { aspect: 0.1, minHeight: 130, maxHeight: 130, draw: drawStrip, label: 'Every nudge tried, in order: tall green bars were kept, short red bars were undone' });
+
+  const snap = (x) => clamp(Math.round(x * 4) / 4, 0, 10);
+  sData.addHandle({
+    pos: () => [pData.X(st.hours), pData.top + pData.h],
+    move: (px) => setHours(snap(pData.ix(px))),
+  });
+  sData.onClick = (p) => { if (pData.inside(p[0], p[1])) setHours(snap(pData.ix(p[0]))); };
+
+  const trainBtn = button('Train', toggleTrain, { primary: true });
+  const stepBtn = button('Step', () => { pause(); nudge(); st.showTry = true; update(); });
+  const sizeSeg = segmented(
+    [{ value: 'small', label: 'Small' }, { value: 'medium', label: 'Medium' }, { value: 'large', label: 'Large' }],
+    st.size, (v) => { st.size = v; st.streak = 0; st.done = false; update(); }, { label: 'Nudge size' });
+  const hoursS = slider({ label: 'Ask: hours', min: 0, max: 10, step: 0.25, value: st.hours, format: (v) => fmt(v, 2), onInput: (v) => setHours(v), color: 'var(--c-teal)' });
+  f.controls.append(h('div', { class: 'ctl-group' }, trainBtn, stepBtn), sizeSeg.el, hoursS.el);
+
+  const rTried = readout('Nudges tried');
+  const rKept = readout('Kept');
+  const rLoss = readout('Loss (mean squared error)', { cls: 'big' });
+  const rModel = readout('The model');
+  const rAsk = readout('The model’s answer', { cls: 'big' });
+  const status = h('div', { class: 'widget-status' });
+  const askNote = h('div', { class: 'widget-status' });
+  f.readouts.append(rTried.el, rKept.el, rLoss.el, rModel.el, rAsk.el,
+    h('div', { class: 'readout wide', style: { background: 'none', border: 'none', padding: '0 2px' } }, status, askNote));
+
+  function nudge() {
+    const s = SIZES[st.size];
+    const w = st.w + s * noise();
+    const b = st.b + 5 * s * noise();
+    const L = loss(w, b);
+    const keep = L < st.L;
+    st.tried++;
+    st.history.push(keep ? 1 : 0);
+    st.last = { w, b, L, from: st.L, keep };
+    if (keep) {
+      Object.assign(st, { w, b, L, streak: 0 });
+      st.kept++;
+      st.trail.push([w, b]);
+    } else if (++st.streak >= PATIENCE) st.done = true;
+  }
+
+  function toggleTrain() {
+    if (anim) { pause(); update(); return; }
+    if (st.done) { st.done = false; st.streak = 0; }
+    st.showTry = false;
+    trainBtn.textContent = 'Pause';
+    anim = animate(() => {
+      for (let k = 0; k < PER_FRAME && !st.done; k++) nudge();
+      update();
+      if (st.done) { pause(); update(); return false; }
+      return true;
+    });
+  }
+
+  function pause() {
+    anim?.stop();
+    anim = null;
+    trainBtn.textContent = 'Train';
+  }
+
+  function setHours(v) {
+    st.hours = v;
+    hoursS.set(v);
+    update();
+  }
+
+  const predict = (x) => st.w * x + st.b;
+
+  function update() {
+    const ratio = st.L / bestLoss;
+    rTried.set(st.tried.toLocaleString('en-GB'));
+    rKept.set(st.kept.toLocaleString('en-GB'));
+    rLoss.set(fmt(st.L, 1), ratio < 1.01 ? 'good' : null);
+    rModel.set(`ŷ = ${fmt(st.w, 2)}x ${st.b < 0 ? '−' : '+'} ${fmt(Math.abs(st.b), 2)}`);
+    rAsk.set(`${fmt(st.hours, 2)} h → ${fmt(predict(st.hours), 0)} marks`);
+
+    const t = st.last;
+    let msg = '';
+    let cls = '';
+    if (anim) msg = 'Training: trying random nudges and keeping the ones that lower the loss.';
+    else if (st.done) {
+      msg = `Trained. ${PATIENCE} nudges in a row failed to lower the loss, so it stopped. Its loss is within ${fmt(Math.max(0, (ratio - 1) * 100), ratio < 1.001 ? 2 : 1)}% of the best possible. Now ask it about new students.`;
+      cls = ' good';
+    } else if (st.showTry && t) {
+      msg = `Tried ŷ = ${fmt(t.w, 2)}x ${t.b < 0 ? '−' : '+'} ${fmt(Math.abs(t.b), 2)}. Loss ${fmt(t.from, 1)} → ${fmt(t.L, 1)}: ${t.keep ? 'lower, so the nudge is kept.' : 'higher, so the nudge is undone.'}`;
+    } else if (st.tried === 0) msg = 'The model starts with a bad line. Press Train, or Step to try one nudge at a time.';
+    else msg = 'Paused.';
+    status.textContent = msg;
+    status.className = `widget-status${cls}`;
+
+    const marks = revision.x.flatMap((x, i) => (x === st.hours ? [revision.y[i]] : []));
+    const hrs = `${fmt(st.hours, 2).replace(/\.00$/, '').replace(/(\.\d)0$/, '$1')} hours`;
+    askNote.textContent = marks.length === 0
+      ? `No student in the data revised for exactly ${hrs}, so this answer is a genuine prediction.`
+      : marks.length === 1
+        ? `One student revised for ${hrs} and scored ${marks[0]}.`
+        : `${marks.length} students revised for ${hrs}. They scored ${marks.slice(0, -1).join(', ')} and ${marks[marks.length - 1]}: the model can't match them all.`;
+    sData.redraw();
+    sPar.redraw();
+    sStrip.redraw();
+  }
+
+  function reset() {
+    pause();
+    Object.assign(st, START, { L: loss(START.w, START.b), tried: 0, kept: 0, streak: 0, done: false, last: null, showTry: false, trail: [[START.w, START.b]], history: [] });
+    update();
+  }
+
+  function drawData(ctx, s) {
+    const c = s.colors;
+    pData.layout(s.width, s.height);
+    pData.frame(ctx, c, { xLabel: 'hours', yLabel: 'mark', xTicks: 5, yTicks: 5 });
+    ctx.save();
+    pData.clip(ctx);
+    const t = st.last;
+    if (st.showTry && t) {
+      line(ctx, pData.X(0), pData.Y(t.b), pData.X(10), pData.Y(t.w * 10 + t.b), { color: t.keep ? c.green : c.red, width: 2, dash: [6, 5] });
+    }
+    line(ctx, pData.X(0), pData.Y(st.b), pData.X(10), pData.Y(predict(10)), { color: c.teal, width: 2.8 });
+    const { x, y } = revision;
+    for (let i = 0; i < x.length; i++) dot(ctx, pData.X(x[i]), pData.Y(y[i]), 4.2, { fill: c.magenta, stroke: c.bg, width: 1.2 });
+    ctx.restore();
+
+    // The question: an input marker on the hours axis, read up to the line and across.
+    const px = pData.X(st.hours);
+    const yhat = predict(st.hours);
+    const py = clamp(pData.Y(yhat), pData.top, pData.top + pData.h);
+    const base = pData.top + pData.h;
+    line(ctx, px, base, px, py, { color: c.teal, width: 1.2, dash: [3, 4] });
+    line(ctx, px, py, pData.left, py, { color: c.teal, width: 1.2, dash: [3, 4] });
+    dot(ctx, px, py, 5.5, { fill: c.teal, stroke: c.bg, width: 2 });
+    const right = px < pData.left + pData.w * 0.6;
+    label(ctx, `${fmt(st.hours, 2)} h → ${fmt(yhat, 0)}`, px + (right ? 10 : -10), clamp(py - 16, pData.top + 10, base - 10), { align: right ? 'left' : 'right', color: c.teal, c });
+    handleDot(ctx, px, base, c.teal, c, s.drag != null);
+  }
+
+  function drawPar(ctx, s) {
+    const c = s.colors;
+    pPar.layout(s.width, s.height);
+    const key = `${s.width}x${s.height}`;
+    if (key !== hmKey) { hm = renderHeatmap(pPar, loss, { levels: 16 }); hmKey = key; }
+    pPar.frame(ctx, c, { xLabel: 'w (slope)', yLabel: 'b (intercept)', xTicks: 5, yTicks: 5, background: false, grid: false });
+    drawHeatmap(ctx, pPar, hm);
+    ctx.save();
+    pPar.clip(ctx);
+    ctx.strokeStyle = 'rgba(255,255,255,0.75)';
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    st.trail.forEach(([w, b], i) => (i ? ctx.lineTo(pPar.X(w), pPar.Y(b)) : ctx.moveTo(pPar.X(w), pPar.Y(b))));
+    ctx.stroke();
+    for (const [w, b] of st.trail) dot(ctx, pPar.X(w), pPar.Y(b), 2, { fill: 'rgba(255,255,255,0.85)' });
+    const t = st.last;
+    if (st.showTry && t) dot(ctx, pPar.X(t.w), pPar.Y(t.b), 6, { stroke: t.keep ? c.green : c.red, width: 2.5 });
+    ctx.restore();
+    dot(ctx, pPar.X(st.w), pPar.Y(st.b), 8.5, { fill: c.teal, stroke: '#fff', width: 2.5 });
+  }
+
+  const ROWS = 5;
+  function drawStrip(ctx, s) {
+    const c = s.colors;
+    const W = s.width;
+    const rowH = s.height / ROWS;
+    const n = st.history.length;
+    for (let r = 1; r <= ROWS; r++) line(ctx, 0, r * rowH - 3.5, W, r * rowH - 3.5, { color: alpha(c.muted, 0.2), width: 1, cap: 'butt' });
+    if (!n) { label(ctx, 'No nudges tried yet', W / 2, s.height / 2, { align: 'center', color: c.muted, c }); return; }
+    // Bars 6 px apart while they fit; after that, squeeze them so every nudge stays in view.
+    const roomy = Math.floor(W / 6);
+    const perRow = n <= ROWS * roomy ? roomy : Math.ceil(n / ROWS);
+    const pitch = W / perRow;
+    const bw = Math.max(1, pitch * 0.62);
+    const tall = rowH - 8;
+    const short = Math.round(tall * 0.4);
+    for (let i = 0; i < n; i++) {
+      const x = (i % perRow) * pitch;
+      const bottom = (Math.floor(i / perRow) + 1) * rowH - 4;
+      if (st.history[i]) { ctx.fillStyle = c.green; ctx.fillRect(x, bottom - tall, bw, tall); }
+      else { ctx.fillStyle = alpha(c.red, 0.75); ctx.fillRect(x, bottom - short, bw, short); }
+    }
+  }
+
+  reset();
+  return () => { pause(); sData.destroy(); sPar.destroy(); sStrip.destroy(); };
+}
+
+/* ------------------------------------------------------------------------ */
 /* Lesson content                                                            */
 /* ------------------------------------------------------------------------ */
 
@@ -318,7 +549,15 @@ ${widget('fit-line')}
 
 <p>Point at (or tap) the left panel to use your line: it predicts a mark for any number of hours, including ones no student reported. Doing well on new inputs like these is called ${term('generalisation')}, and it is the real goal. Fitting the 24 examples is only the means.</p>
 
-${callout('note', 'Why this matters later', `<p>With two parameters you can draw the whole loss surface and spot the lowest point by eye. A real neural network has millions or billions of parameters: no picture, no eye. Lesson 3 shows how to find the way downhill by calculation instead of by looking.</p>`)}
+<h3>Let the computer do it</h3>
+
+<p>You turned the knobs by eye. A computer needs a recipe, and here is about the simplest one that works. Nudge both knobs by a small random amount and recompute the loss. If the loss went down, keep the nudge; if not, undo it. Repeat until nudges stop helping.</p>
+
+${widget('train')}
+
+<p>That is a complete, if tiny, machine learning model. Nobody told it the rule. It was given 24 examples and a loss, it found its two parameters by trial and error, and then it answered questions about students it had never seen.</p>
+
+${callout('note', 'Why this matters later', `<p>The recipe in that widget is blind: it guesses a nudge, then checks. With two knobs, guessing works. A real neural network has millions or billions of parameters, and a random nudge to all of them almost never lines up with the way downhill, so each kept nudge gains almost nothing. Lesson 3 shows how to calculate the way downhill instead of guessing it.</p>`)}
 
 ${part('maths', 'Writing it down')}
 
@@ -357,21 +596,59 @@ ${M`(w^\star, b^\star) = \underset{w,\,b}{\operatorname{arg\,min}}\; L(w, b)`}
 </ul>
 <p>Squaring is a choice, not a law. Lesson 4 compares it with alternatives, such as the absolute error, that treat outliers differently.</p>
 
-${part('code', 'Learning by brute force')}
+${part('code', 'Learning by trial and error')}
 
 <p>Here is the simplest learning algorithm there is: try lots of parameter values and keep the best. It uses the same 24 students as the widget. Run it, then try changing the grid spacing.</p>
 
 ${code('brute-force', 'Grid search over w and b')}
 
 <p>It works: the grid search lands close to the best line. But look at the last lines of output. With 201 values to try for each parameter, ${m`p`} parameters need ${m`201^p`} evaluations. Two parameters are fine. Ten would take millions of years, even at a billion lines per second. The language models at the end of this course have more than ${m`10^{11}`} parameters. Trying everything is hopeless; we need a way to <em>calculate</em> which way to turn each knob. That is what derivatives give us, and they arrive in lesson 3, right after the vectors they are built from.</p>
+
+<p>For comparison, here is the widget's recipe, random nudges. It never tries most of the grid. Run it a few times: the nudges are random, so it takes a different path each run, but it ends at the same line.</p>
+
+${code('nudge', 'Training by random nudges')}
 `;
   },
 
   widgets: {
     'fit-line': mountFitLine,
+    train: mountTrain,
   },
 
   code: {
+    nudge: `
+// The same 24 made-up students, and the same loss.
+const hours = ${xs};
+const marks = ${ys};
+
+function loss(w, b) {
+  let total = 0;
+  for (let i = 0; i < hours.length; i++) {
+    const error = w * hours[i] + b - marks[i];
+    total += error * error;
+  }
+  return total / hours.length;
+}
+
+// A random number between -size and +size.
+const nudge = (size) => (Math.random() * 2 - 1) * size;
+
+// Start with a bad line. Nudge both knobs; keep a nudge only if the loss goes down.
+let w = -3, b = 85;
+let current = loss(w, b);
+let tried = 0, failedInARow = 0;
+while (failedInARow < 200) {
+  const w2 = w + nudge(0.35);
+  const b2 = b + nudge(1.75);
+  const l = loss(w2, b2);
+  tried++;
+  if (l < current) { w = w2; b = b2; current = l; failedInARow = 0; }
+  else failedInARow++;
+}
+console.log('Nudges tried:', tried);
+console.log('w:', w.toFixed(2), ' b:', b.toFixed(2), ' loss:', current.toFixed(2));
+console.log('Prediction for 4.25 hours of revision:', (w * 4.25 + b).toFixed(1));
+`,
     'brute-force': `
 // 24 made-up students: hours of revision and exam mark (the widget's data).
 const hours = ${xs};
@@ -419,6 +696,7 @@ for (const p of [1, 2, 3, 10, 100]) {
     'A <strong>model</strong> is a function with adjustable <strong>parameters</strong>. We choose its shape; the data chooses the parameter values.',
     'A <strong>loss</strong> turns "how wrong is this model on the data?" into one number. Mean squared error is a common choice.',
     '<strong>Learning</strong> means finding the parameter values that make the loss as small as possible.',
+    'The simplest learning recipe is trial and error: nudge the parameters at random and keep any nudge that lowers the loss. It works for two parameters, but it is blind.',
     'Each setting of the parameters is one point in <strong>parameter space</strong>. The loss turns that space into a landscape, and we want its lowest point.',
     'Trying every setting works for two parameters and is hopeless beyond a handful. We need to calculate which way is downhill.',
   ],
@@ -427,6 +705,7 @@ for (const p of [1, 2, 3, 10, 100]) {
     { q: 'If every error doubled, what would happen to the mean squared error?', a: '<p>It would become four times larger, because each error is squared: (2e)² = 4e².</p>' },
     { q: 'Why is the loss a function of w and b, rather than of x and y?', a: '<p>Once the data is collected, the x and y values are fixed numbers. The only things we can change are the parameters, so we ask how the loss varies as they vary.</p>' },
     { q: 'The best line has w ≈ 6.9. What does that mean in words?', a: '<p>In this (made-up) data, each extra hour of revision goes with about 6.9 more marks on average. It describes a pattern in the data. On its own it says nothing about cause.</p>' },
+    { q: 'In the training widget, why are most nudges undone near the end?', a: '<p>Near the bottom of the valley there is little left to gain. A nudge of a fixed size usually overshoots and lands higher up one of the valley walls, so it is undone. Only the rare nudge that is small enough and points the right way is kept. Smaller nudges do better at the end, but make the start slow.</p>' },
     { q: 'A wiggly curve could pass through every dot exactly, with a loss of zero. Why might it still be a worse model than the line?', a: '<p>It would be fitting the noise as well as the trend. Its predictions for new students, between and beyond the dots, would swing about wildly. We care about generalisation, not just about the examples we already have. Lesson 7 returns to this.</p>' },
   ],
 

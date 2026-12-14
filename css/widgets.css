@@ -210,3 +210,8 @@
 .param-table th:first-child, .param-table td:first-child { text-align: left; }
 .param-table td.grad { color: var(--c-magenta); }
 .param-table td.flash, .readout.flash { background: var(--accent-soft); }
+
+/* Lesson 1: the log of every nudge tried */
+.nudge-strip { margin-top: 12px; }
+.nudge-strip .key { display: inline-block; width: 4px; height: 11px; margin: 0 4px 0 10px; background: var(--c-green); vertical-align: -1px; }
+.nudge-strip .key.undone { height: 5px; background: var(--c-red); opacity: 0.75; vertical-align: 0; }
