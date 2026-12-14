@@ -46,7 +46,7 @@ An interactive site that teaches how modern AI is built, designed and engineered
 
 ## Style
 
-- Theme is "Chart": buff grid paper, teal and magenta, IBM Plex Sans and Mono, square corners, small uppercase mono labels.
+- Theme is "Chart": white grid paper (dark navy in dark mode), teal and magenta, IBM Plex Sans and Mono, square corners, small uppercase mono labels.
 - Use the CSS variables in `css/base.css` for every colour, in widgets too (`palette()` in `kit.js` reads them and widgets redraw on `themechange`).
 - Widget colours have fixed meanings across lessons where possible: teal (`--c-teal`) for the model or first vector, magenta (`--c-magenta`) for the second vector or the target, green for results and "good", red for errors. Name colours in prose to match.
 - Canvas drag handles must work with touch: `Stage` only blocks scrolling when a touch starts on a handle.

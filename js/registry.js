@@ -39,11 +39,12 @@ export const lessons = [
     load: () => import('../lessons/03-gradient-descent.js'),
   },
   {
-    id: 'training-loop', n: 4, part: 'foundations', status: 'soon',
+    id: 'training-loop', n: 4, part: 'foundations', status: 'ready',
     title: 'Loss functions and the training loop',
     summary: 'Linear regression end to end: choose a loss, compute gradients, update, repeat. The loop every model uses.',
     prereqs: ['gradient-descent'],
     topics: ['Squared versus absolute error, and outliers', 'Many inputs at once with vectors', 'The loop: predict, measure, differentiate, update', 'Epochs and loss curves', 'Feature scaling'],
+    load: () => import('../lessons/04-training-loop.js'),
   },
   {
     id: 'the-neuron', n: 5, part: 'networks', status: 'soon',

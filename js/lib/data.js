@@ -51,3 +51,26 @@ export function leastSquares(mo) {
   const w = (mo.mxy - mo.mx * mo.my) / (mo.mxx - mo.mx * mo.mx);
   return { w, b: mo.my - w * mo.mx };
 }
+
+/**
+ * Flats: three features and the monthly rent (£) for 40 imaginary flats in an imaginary city.
+ * Made up: rent ≈ 500 + 13 × area + 90 × bedrooms − 40 × distance, plus noise.
+ * The features have very different scales on purpose (lesson 4 is about what that does to training).
+ */
+export const flats = (() => {
+  const rand = rng(20261214);
+  const noise = gaussian(rand);
+  const features = ['area', 'bedrooms', 'distance'];
+  const units = ['m²', '', 'km'];
+  const X = [];
+  const y = [];
+  for (let i = 0; i < 40; i++) {
+    const area = Math.round(28 + 82 * rand() ** 1.2);
+    const bedrooms = Math.min(4, Math.max(1, Math.round(area / 30 + 0.8 * noise())));
+    const distance = Math.round((0.5 + 13.5 * rand() ** 1.3) * 10) / 10;
+    const rent = Math.round((500 + 13 * area + 90 * bedrooms - 40 * distance + 110 * noise()) / 5) * 5;
+    X.push([area, bedrooms, distance]);
+    y.push(rent);
+  }
+  return { features, units, X, y, n: y.length, d: features.length };
+})();
