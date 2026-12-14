@@ -1,0 +1,423 @@
+// Lesson 1: What "learning" means.
+// Introduces: example, input, target, model, parameter, prediction, error, loss, mean squared error,
+// learning/training, parameter space, loss surface, generalisation.
+
+import { m, M } from '../js/tex.js';
+import { part, term, callout, widget, code } from '../js/ui.js';
+import { frame, panels, slider, toggle, button, readout, fmt, alpha, clamp, h } from '../js/widgets/kit.js';
+import { Stage, Plot, line, dot, handleDot, label, star } from '../js/widgets/canvas.js';
+import { renderHeatmap, drawHeatmap } from '../js/widgets/heatmap.js';
+import { revision, moments, mseFromMoments, leastSquares } from '../js/lib/data.js';
+
+const W_RANGE = [-5, 15];
+const B_RANGE = [-10, 90];
+
+/* ------------------------------------------------------------------------ */
+/* Static figure: rules versus examples                                      */
+/* ------------------------------------------------------------------------ */
+
+function rulesFigure() {
+  const box = (x, y, w, text, kind) => `
+    <rect x="${x}" y="${y}" width="${w}" height="40" rx="9" style="fill:var(${kind === 'out' ? '--accent-soft' : '--surface-2'});stroke:var(${kind === 'out' ? '--accent' : '--border-strong'})"/>
+    <text x="${x + w / 2}" y="${y + 25}" text-anchor="middle" style="fill:var(--text);font:600 14px var(--font-ui)">${text}</text>`;
+  const arrowR = (x1, x2, y) => `<path d="M${x1} ${y} H${x2 - 6}" style="stroke:var(--muted)" stroke-width="1.8"/><path d="M${x2} ${y} l-8 -5 v10z" style="fill:var(--muted)"/>`;
+  return `<figure class="fig"><svg viewBox="0 0 640 170" role="img" aria-label="Traditional programming: rules and data go in, answers come out. Machine learning: data and answers go in, rules come out.">
+    <text x="0" y="22" style="fill:var(--muted);font:700 12px var(--font-ui);letter-spacing:.06em">ORDINARY PROGRAMMING</text>
+    ${box(0, 34, 120, 'Rules', 'in')}${box(130, 34, 120, 'Inputs', 'in')}${arrowR(258, 338, 54)}
+    ${box(344, 34, 170, 'Outputs', 'out')}
+    <text x="0" y="112" style="fill:var(--muted);font:700 12px var(--font-ui);letter-spacing:.06em">MACHINE LEARNING</text>
+    ${box(0, 124, 120, 'Inputs', 'in')}${box(130, 124, 120, 'Outputs', 'in')}${arrowR(258, 338, 144)}
+    ${box(344, 124, 170, 'Rules (a model)', 'out')}
+    <text x="524" y="149" style="fill:var(--muted);font:italic 13px var(--font-prose)">…that also work</text>
+    <text x="524" y="166" style="fill:var(--muted);font:italic 13px var(--font-prose)">on new inputs</text>
+  </svg><figcaption>Machine learning runs programming backwards: from examples to a rule.</figcaption></figure>`;
+}
+
+/* ------------------------------------------------------------------------ */
+/* Widget: fit a line by hand, and see it as a point in parameter space      */
+/* ------------------------------------------------------------------------ */
+
+function mountFitLine(host) {
+  const mo = moments(revision);
+  const best = leastSquares(mo);
+  const bestLoss = mseFromMoments(mo, best.w, best.b);
+  const loss = (w, b) => mseFromMoments(mo, w, b);
+  const START = { w: 1.5, b: 55 };
+  const st = { ...START, errors: true, squares: false, reveal: false, hoverX: null, trail: [] };
+  const HX = [1, 9]; // where the two line handles sit (hours)
+
+  const f = frame(host, {
+    title: 'Fit a line by hand',
+    wide: true,
+    onReset: reset,
+    caption: `<strong>Try this</strong><ol>
+      <li>Drag the two teal handles until the line looks right to you. Note your loss.</li>
+      <li>Switch on <em>squares</em>. Each square's area is one squared error, so the loss is their average area. Make the total area as small as you can.</li>
+      <li>Watch the right-hand panel as you go. Drag the teal dot there instead, along the dark valley: the line pivots, yet the loss barely changes.</li>
+      <li>Press <em>Reveal best fit</em> to see how close you got.</li></ol>`,
+  });
+  const [left, right] = panels(f.stage, [
+    'Data: exam mark against hours of revision <span class="hint">point to predict</span>',
+    'Parameter space: every line is one point <span class="hint">darker = lower loss</span>',
+  ]);
+
+  const pData = new Plot({ x: [0, 10], y: [0, 100], pad: { l: 34, r: 10, t: 10, b: 26 } });
+  const pPar = new Plot({ x: W_RANGE, y: B_RANGE, pad: { l: 34, r: 10, t: 10, b: 26 } });
+  let hm = null;
+  let hmKey = '';
+
+  const sData = new Stage(left.body, { aspect: 0.82, minHeight: 250, maxHeight: 400, draw: drawData, label: 'Scatter plot of exam marks against hours of revision with an adjustable line' });
+  const sPar = new Stage(right.body, { aspect: 0.82, minHeight: 250, maxHeight: 400, draw: drawPar, label: 'Heatmap of the loss for every slope and intercept' });
+
+  // Line handles: drag vertically to move the line through that point.
+  HX.forEach((hx, i) => {
+    sData.addHandle({
+      pos: () => [pData.X(hx), clamp(pData.Y(st.w * hx + st.b), pData.top, pData.top + pData.h)],
+      move: (px, py) => {
+        const yThis = clamp(pData.iy(py), -20, 120);
+        const other = HX[1 - i];
+        const yOther = st.w * other + st.b;
+        const w = (yThis - yOther) / (hx - other);
+        setParams(w, yThis - w * hx);
+      },
+      end: commitTrail,
+    });
+  });
+  sData.onHover = (p) => {
+    st.hoverX = p && pData.inside(p[0], p[1]) ? clamp(pData.ix(p[0]), 0, 10) : null;
+  };
+  sData.onClick = sData.onHover; // a tap predicts too, on touch screens
+
+  // Parameter-space handle, plus click anywhere to jump there.
+  sPar.addHandle({
+    pos: () => [pPar.X(st.w), pPar.Y(st.b)],
+    move: (px, py) => setParams(pPar.ix(px), pPar.iy(py)),
+    end: commitTrail,
+  });
+  sPar.onClick = (p) => {
+    if (!pPar.inside(p[0], p[1])) return;
+    setParams(pPar.ix(p[0]), pPar.iy(p[1]));
+    commitTrail();
+  };
+
+  const wS = slider({ label: { tex: 'w', aria: 'w, slope' }, min: W_RANGE[0], max: W_RANGE[1], step: 0.1, value: st.w, format: (v) => fmt(v, 1), onInput: (v) => setParams(v, st.b), color: 'var(--c-teal)' });
+  const bS = slider({ label: { tex: 'b', aria: 'b, intercept' }, min: B_RANGE[0], max: B_RANGE[1], step: 0.5, value: st.b, format: (v) => fmt(v, 1), onInput: (v) => setParams(st.w, v), color: 'var(--c-teal)' });
+  const tErr = toggle('Errors', st.errors, (v) => { st.errors = v; redraw(); });
+  const tSq = toggle('Squares', st.squares, (v) => { st.squares = v; redraw(); });
+  const revealBtn = button('Reveal best fit', () => { st.reveal = !st.reveal; revealBtn.textContent = st.reveal ? 'Hide best fit' : 'Reveal best fit'; update(); });
+  f.controls.append(wS.el, bS.el, h('div', { class: 'ctl-group' }, tErr.el, tSq.el, revealBtn));
+
+  const rLine = readout('Your line');
+  const rLoss = readout('Your loss (mean squared error)', { cls: 'big' });
+  const rBest = readout('Best possible loss', { cls: 'big' });
+  const status = h('div', { class: 'widget-status' });
+  f.readouts.append(rLine.el, rLoss.el, rBest.el, h('div', { class: 'readout wide', style: { background: 'none', border: 'none', padding: '0 2px' } }, status));
+
+  function setParams(w, b) {
+    st.w = clamp(w, W_RANGE[0], W_RANGE[1]);
+    st.b = clamp(b, B_RANGE[0], B_RANGE[1]);
+    update();
+  }
+
+  function commitTrail() {
+    const last = st.trail[st.trail.length - 1];
+    if (!last || last[0] !== st.w || last[1] !== st.b) st.trail.push([st.w, st.b]);
+    if (st.trail.length > 40) st.trail.shift();
+  }
+
+  function update() {
+    wS.set(st.w);
+    bS.set(st.b);
+    const L = loss(st.w, st.b);
+    rLine.set(`ŷ = ${fmt(st.w, 1)}x ${st.b < 0 ? '−' : '+'} ${fmt(Math.abs(st.b), 1)}`);
+    const ratio = L / bestLoss;
+    rLoss.set(fmt(L, 1), ratio < 1.05 ? 'good' : null);
+    rBest.set(st.reveal ? fmt(bestLoss, 1) : '?');
+    if (ratio < 1.0005) status.textContent = 'That is the best possible line for this data.';
+    else if (ratio < 1.05) status.textContent = `Within 5% of the best possible loss. Nicely done.`;
+    else if (ratio < 1.5) status.textContent = `Close: ${fmt((ratio - 1) * 100, 0)}% above the best possible loss.`;
+    else status.textContent = st.reveal ? '' : 'The best possible loss is hidden until you reveal it.';
+    status.className = `widget-status${ratio < 1.05 ? ' good' : ''}`;
+    redraw();
+  }
+
+  function redraw() { sData.redraw(); sPar.redraw(); }
+
+  function reset() {
+    Object.assign(st, START, { trail: [], reveal: false });
+    revealBtn.textContent = 'Reveal best fit';
+    update();
+  }
+
+  function drawData(ctx, s) {
+    const c = s.colors;
+    pData.layout(s.width, s.height);
+    pData.frame(ctx, c, { xLabel: 'hours', yLabel: 'mark', xTicks: 5, yTicks: 5 });
+    ctx.save();
+    pData.clip(ctx);
+    const { x, y } = revision;
+    // Errors (and their squares)
+    for (let i = 0; i < x.length; i++) {
+      const yhat = st.w * x[i] + st.b;
+      const px = pData.X(x[i]);
+      const py = pData.Y(y[i]);
+      const ph = pData.Y(yhat);
+      if (st.squares) {
+        const side = Math.abs(ph - py);
+        const top = Math.min(py, ph);
+        const goLeft = px + side > pData.left + pData.w;
+        ctx.fillStyle = alpha(c.red, 0.1);
+        ctx.strokeStyle = alpha(c.red, 0.45);
+        ctx.lineWidth = 1;
+        ctx.fillRect(goLeft ? px - side : px, top, side, side);
+        ctx.strokeRect(goLeft ? px - side : px, top, side, side);
+      }
+      if (st.errors || st.squares) line(ctx, px, py, px, ph, { color: alpha(c.red, 0.85), width: 1.6 });
+    }
+    // Best line (ghost)
+    if (st.reveal) {
+      line(ctx, pData.X(0), pData.Y(best.b), pData.X(10), pData.Y(best.w * 10 + best.b), { color: c.green, width: 2, dash: [6, 5] });
+    }
+    // The model
+    line(ctx, pData.X(0), pData.Y(st.b), pData.X(10), pData.Y(st.w * 10 + st.b), { color: c.teal, width: 2.8 });
+    // Data points
+    for (let i = 0; i < x.length; i++) dot(ctx, pData.X(x[i]), pData.Y(y[i]), 4.2, { fill: c.magenta, stroke: c.bg, width: 1.2 });
+    ctx.restore();
+
+    // Hover prediction
+    if (st.hoverX != null) {
+      const yhat = st.w * st.hoverX + st.b;
+      const px = pData.X(st.hoverX);
+      line(ctx, px, pData.top, px, pData.top + pData.h, { color: c.muted, width: 1, dash: [3, 4] });
+      if (yhat >= -5 && yhat <= 105) {
+        dot(ctx, px, pData.Y(yhat), 5, { fill: c.teal, stroke: c.bg, width: 2 });
+        const right = px < pData.left + pData.w * 0.6;
+        label(ctx, `${fmt(st.hoverX, 1)} h → predicts ${fmt(yhat, 0)}`, px + (right ? 10 : -10), clamp(pData.Y(yhat) - 16, pData.top + 10, pData.top + pData.h - 10), { align: right ? 'left' : 'right', color: c.teal, c });
+      }
+    }
+    HX.forEach((hx) => {
+      const py = clamp(pData.Y(st.w * hx + st.b), pData.top, pData.top + pData.h);
+      handleDot(ctx, pData.X(hx), py, c.teal, c, s.drag != null);
+    });
+  }
+
+  function drawPar(ctx, s) {
+    const c = s.colors;
+    pPar.layout(s.width, s.height);
+    const key = `${s.width}x${s.height}`;
+    if (key !== hmKey) { hm = renderHeatmap(pPar, loss, { levels: 16 }); hmKey = key; }
+    pPar.frame(ctx, c, { xLabel: 'w (slope)', yLabel: 'b (intercept)', xTicks: 5, yTicks: 5, background: false, grid: false });
+    drawHeatmap(ctx, pPar, hm);
+    ctx.save();
+    pPar.clip(ctx);
+    // Your recent attempts
+    if (st.trail.length) {
+      ctx.strokeStyle = 'rgba(255,255,255,0.55)';
+      ctx.lineWidth = 1.2;
+      ctx.setLineDash([3, 3]);
+      ctx.beginPath();
+      st.trail.forEach(([w, b], i) => (i ? ctx.lineTo(pPar.X(w), pPar.Y(b)) : ctx.moveTo(pPar.X(w), pPar.Y(b))));
+      ctx.lineTo(pPar.X(st.w), pPar.Y(st.b));
+      ctx.stroke();
+      ctx.setLineDash([]);
+      for (const [w, b] of st.trail) dot(ctx, pPar.X(w), pPar.Y(b), 2.5, { fill: 'rgba(255,255,255,0.8)' });
+    }
+    if (st.reveal) star(ctx, pPar.X(best.w), pPar.Y(best.b), 9, { fill: c.green, stroke: '#fff', width: 1.5 });
+    ctx.restore();
+    const px = pPar.X(st.w);
+    const py = pPar.Y(st.b);
+    dot(ctx, px, py, 8.5, { fill: c.teal, stroke: '#fff', width: 2.5 });
+    const right = px < pPar.left + pPar.w * 0.62;
+    label(ctx, `loss ${fmt(loss(st.w, st.b), 0)}`, px + (right ? 14 : -14), py, { align: right ? 'left' : 'right', color: '#fff', halo: 'rgba(0,0,0,0.55)', c });
+  }
+
+  update();
+  return () => { sData.destroy(); sPar.destroy(); };
+}
+
+/* ------------------------------------------------------------------------ */
+/* Lesson content                                                            */
+/* ------------------------------------------------------------------------ */
+
+const xs = JSON.stringify(revision.x);
+const ys = JSON.stringify(revision.y);
+
+export default {
+  render() {
+    const mo = moments(revision);
+    const best = leastSquares(mo);
+    return `
+${part('intuition', 'Rules versus examples')}
+
+<p>In ordinary programming you write the rules and the computer applies them. To convert Celsius to Fahrenheit you write <code>f = c * 9 / 5 + 32</code>, and that is that.</p>
+
+<p>Machine learning runs this backwards. You don't know the rule. What you have is a pile of examples, inputs paired with the right outputs, and you want the computer to find a rule that reproduces them. More than that: you want a rule that gives sensible outputs for inputs it has never seen.</p>
+
+${rulesFigure()}
+
+<p>Here is the running example for this lesson. Twenty-four students (made up, but realistic) each report how many hours they spent revising and the mark they got in the exam. Each student is one ${term('example')}: an ${term('input')} <em>x</em> (hours of revision) paired with a ${term('target')} <em>y</em> (their mark). A new student tells you they revised for four and a quarter hours. What mark would you predict?</p>
+
+<p>A lookup table can't answer that. Nobody in the data revised for exactly that long, and students who revised for the same time got different marks anyway, because exams are noisy. You need a rule that captures the trend and ignores the noise.</p>
+
+<h3>A model is a function with knobs</h3>
+
+<p>Looking at the data, the trend is roughly a straight line. So we <em>choose</em> a family of functions, straight lines, and write the rule as</p>
+
+${M`\text{predicted mark} = w \times \text{hours} + b`}
+
+<p>This is a ${term('model')}: a function from inputs to outputs whose exact behaviour is set by some adjustable numbers. Those numbers, here ${m`w`} and ${m`b`}, are the model's ${term('parameters')}. Think of them as knobs. ${m`w`} is the slope: how many extra marks each extra hour is worth. ${m`b`} is the intercept: the mark the line predicts for no revision at all. Every setting of the two knobs gives a different line, and the model's output for a given input is its ${term('prediction')}.</p>
+
+<p>Notice the split. <strong>We</strong> chose the shape (a straight line). The <strong>data</strong> will choose the knob settings. That second part is what "learning" refers to.</p>
+
+<h3>Measuring how wrong a line is</h3>
+
+<p>To pick good knob settings we need a way to score a line. For each student, the line's ${term('error')} is its prediction minus the actual mark. Positive means the line guessed too high; negative, too low.</p>
+
+<p>We want one number for the whole dataset, so we combine the errors. Adding them up doesn't work: a big positive error and a big negative one would cancel out and look perfect. Instead we square each error (squares are never negative) and take the average. This is the ${term('mean squared error')}, and it is our ${term('loss')}: a single number that says how wrong the model is on the data. Lower is better; zero would mean every prediction is exactly right.</p>
+
+${callout('key', 'The whole idea', `<p>${term('Learning')} (also called <em>training</em>) means: <strong>adjust the parameters to make the loss as small as possible.</strong></p><p>That's it. Every model in this course, up to large language models with hundreds of billions of parameters, is this idea scaled up: a function with parameters, a loss that measures how wrong it is on examples, and a way to turn the knobs so the loss goes down.</p>`)}
+
+${part('play', 'Fit a line by hand')}
+
+<p>Now be the learning algorithm yourself. The left panel shows the 24 students as magenta dots and your line in teal. The red segments are the errors. The right panel is something new: it shows <em>every possible line at once</em>.</p>
+
+${widget('fit-line')}
+
+<p>The right-hand panel is ${term('parameter space')}. Its horizontal axis is ${m`w`} and its vertical axis is ${m`b`}, so each point in it is one complete line, one complete model. The colour at each point is the loss of that line. Colouring every point by its loss turns parameter space into a landscape, called the ${term('loss surface')}, and learning is the search for its lowest point.</p>
+
+<p>Two things are worth noticing:</p>
+<ul>
+  <li><strong>The valley is long and thin.</strong> Many lines are almost equally good: raise the slope and lower the intercept together and the line pivots about the middle of the data, where most of the students are. That's why fitting by eye feels slippery.</li>
+  <li><strong>The lowest point is not zero.</strong> No straight line passes through every dot. The leftover loss is the noise that a line can't (and shouldn't) explain.</li>
+</ul>
+
+<p>Point at (or tap) the left panel to use your line: it predicts a mark for any number of hours, including ones no student reported. Doing well on new inputs like these is called ${term('generalisation')}, and it is the real goal. Fitting the 24 examples is only the means.</p>
+
+${callout('note', 'Why this matters later', `<p>With two parameters you can draw the whole loss surface and spot the lowest point by eye. A real neural network has millions or billions of parameters: no picture, no eye. Lesson 3 shows how to find the way downhill by calculation instead of by looking.</p>`)}
+
+${part('maths', 'Writing it down')}
+
+<p>Maths notation is shorthand for the ideas above. Here is each piece.</p>
+
+<p><strong>The data.</strong> We have ${m`n`} examples (here ${m`n = 24`}). The ${m`i`}-th example is the pair ${m`(x_i, y_i)`}: the small ${m`i`} is just an index, like <code>x[i]</code> in code.</p>
+
+<p><strong>The model.</strong> A line with parameters ${m`w`} and ${m`b`}. A hat means "predicted", so ${m`\hat{y}_i`} (say "y-hat i") is the prediction for example ${m`i`}:</p>
+
+${M`\hat{y}_i = w\,x_i + b`}
+
+<p><strong>The error</strong> on example ${m`i`} is prediction minus target, ${m`\hat{y}_i - y_i`}.</p>
+
+<p><strong>The loss.</strong> The capital Greek sigma, ${m`\textstyle\sum`}, means "add up". Read ${m`\sum_{i=1}^{n}`} as a for-loop: for ${m`i`} from 1 to ${m`n`}, add up whatever follows. So the mean squared error is</p>
+
+${M`L(w, b) = \frac{1}{n} \sum_{i=1}^{n} \left( w\,x_i + b - y_i \right)^2`}
+
+<p>Read it from the inside out: make a prediction, subtract the target, square it, add up over every example, divide by ${m`n`}.</p>
+
+<p>Look at what ${m`L`} depends on. Once the data is collected, every ${m`x_i`} and ${m`y_i`} is a fixed number. The things that vary are ${m`w`} and ${m`b`}. So the loss is a function of the <em>parameters</em>, and that change of viewpoint is the whole trick: the right-hand panel above is simply a picture of ${m`L(w, b)`}.</p>
+
+<p><strong>Learning</strong> is then a minimisation problem. The best parameters, written with stars, are</p>
+
+${M`(w^\star, b^\star) = \underset{w,\,b}{\operatorname{arg\,min}}\; L(w, b)`}
+
+<p>where ${m`\operatorname{arg\,min}`} means "the arguments (inputs) that make the function smallest", not the smallest value itself. For this data they come out at ${m`w^\star \approx ${best.w.toFixed(2)}`} and ${m`b^\star \approx ${best.b.toFixed(2)}`}.</p>
+
+<h4>A worked example</h4>
+<p>Take the line ${m`w = 6,\ b = 30`} and the first student, who revised for ${m`x_1 = ${revision.x[0]}`} hours and scored ${m`y_1 = ${revision.y[0]}`}. The prediction is ${m`\hat{y}_1 = 6 \times ${revision.x[0]} + 30 = ${6 * revision.x[0] + 30}`}, so the error is ${m`${6 * revision.x[0] + 30} - ${revision.y[0]} = ${6 * revision.x[0] + 30 - revision.y[0]}`} and the squared error is ${m`${(6 * revision.x[0] + 30 - revision.y[0]) ** 2}`}. Do the same for all 24 students, average, and you get ${m`L(6, 30) \approx ${mseFromMoments(mo, 6, 30).toFixed(1)}`}.</p>
+
+<h4>Why square the errors?</h4>
+<ul>
+  <li><strong>Signs.</strong> Squares are never negative, so errors in opposite directions can't cancel.</li>
+  <li><strong>Big misses count extra.</strong> An error of 10 costs 100, but two errors of 5 cost only 50 together. The loss prefers many small misses to one large one. (You saw this with the squares.)</li>
+  <li><strong>Smoothness.</strong> The squared error changes gently as the parameters change, with no sharp corners. Lesson 3 relies on this to compute which way is downhill.</li>
+</ul>
+<p>Squaring is a choice, not a law. Lesson 4 compares it with alternatives, such as the absolute error, that treat outliers differently.</p>
+
+${part('code', 'Learning by brute force')}
+
+<p>Here is the simplest learning algorithm there is: try lots of parameter values and keep the best. It uses the same 24 students as the widget. Run it, then try changing the grid spacing.</p>
+
+${code('brute-force', 'Grid search over w and b')}
+
+<p>It works: the grid search lands close to the best line. But look at the last lines of output. With 201 values to try for each parameter, ${m`p`} parameters need ${m`201^p`} evaluations. Two parameters are fine. Ten would take millions of years, even at a billion lines per second. The language models at the end of this course have more than ${m`10^{11}`} parameters. Trying everything is hopeless; we need a way to <em>calculate</em> which way to turn each knob. That is what derivatives give us, and they arrive in lesson 3, right after the vectors they are built from.</p>
+`;
+  },
+
+  widgets: {
+    'fit-line': mountFitLine,
+  },
+
+  code: {
+    'brute-force': `
+// 24 made-up students: hours of revision and exam mark (the widget's data).
+const hours = ${xs};
+const marks = ${ys};
+
+// The model: a straight line with parameters w (slope) and b (intercept).
+function predict(x, w, b) {
+  return w * x + b;
+}
+
+// The loss: mean squared error over every example.
+function loss(w, b) {
+  let total = 0;
+  for (let i = 0; i < hours.length; i++) {
+    const error = predict(hours[i], w, b) - marks[i];
+    total += error * error;
+  }
+  return total / hours.length;
+}
+
+console.log('Loss of the line w = 6, b = 30:', loss(6, 30).toFixed(1));
+
+// "Learning" by brute force: try a grid of parameter values, keep the best.
+let best = { w: 0, b: 0, loss: Infinity };
+let tried = 0;
+for (let w = -5; w <= 15; w += 0.1) {
+  for (let b = -10; b <= 90; b += 0.5) {
+    const l = loss(w, b);
+    tried++;
+    if (l < best.loss) best = { w, b, loss: l };
+  }
+}
+console.log('Lines tried:', tried);
+console.log('Best w:', best.w.toFixed(2), ' best b:', best.b.toFixed(2), ' loss:', best.loss.toFixed(2));
+console.log('Prediction for 4.25 hours of revision:', predict(4.25, best.w, best.b).toFixed(1));
+
+// Why this can't scale: 201 values per parameter, p parameters.
+for (const p of [1, 2, 3, 10, 100]) {
+  console.log(p + ' parameter(s): ' + (201 ** p).toExponential(1) + ' lines to try');
+}
+`,
+  },
+
+  keyIdeas: [
+    'A <strong>model</strong> is a function with adjustable <strong>parameters</strong>. We choose its shape; the data chooses the parameter values.',
+    'A <strong>loss</strong> turns "how wrong is this model on the data?" into one number. Mean squared error is a common choice.',
+    '<strong>Learning</strong> means finding the parameter values that make the loss as small as possible.',
+    'Each setting of the parameters is one point in <strong>parameter space</strong>. The loss turns that space into a landscape, and we want its lowest point.',
+    'Trying every setting works for two parameters and is hopeless beyond a handful. We need to calculate which way is downhill.',
+  ],
+
+  checks: [
+    { q: 'If every error doubled, what would happen to the mean squared error?', a: '<p>It would become four times larger, because each error is squared: (2e)² = 4e².</p>' },
+    { q: 'Why is the loss a function of w and b, rather than of x and y?', a: '<p>Once the data is collected, the x and y values are fixed numbers. The only things we can change are the parameters, so we ask how the loss varies as they vary.</p>' },
+    { q: 'The best line has w ≈ 6.9. What does that mean in words?', a: '<p>In this (made-up) data, each extra hour of revision goes with about 6.9 more marks on average. It describes a pattern in the data. On its own it says nothing about cause.</p>' },
+    { q: 'A wiggly curve could pass through every dot exactly, with a loss of zero. Why might it still be a worse model than the line?', a: '<p>It would be fitting the noise as well as the trend. Its predictions for new students, between and beyond the dots, would swing about wildly. We care about generalisation, not just about the examples we already have. Lesson 7 returns to this.</p>' },
+  ],
+
+  terms: [
+    { term: 'Example', def: 'One input paired with its known correct output. Also called a data point.' },
+    { term: 'Input', def: 'What a model is given, written x. Here: hours of revision.' },
+    { term: 'Target', def: 'The correct output for an example, written y. Here: the exam mark.' },
+    { term: 'Model', def: 'A function from inputs to predictions whose behaviour is set by its parameters.' },
+    { term: 'Parameter', def: 'An adjustable number inside a model, such as the slope w or intercept b of a line. Learning chooses its value.' },
+    { term: 'Prediction', def: 'The model’s output for an input, written ŷ (“y-hat”).' },
+    { term: 'Error', def: 'Prediction minus target, for one example.' },
+    { term: 'Loss', def: 'One number measuring how wrong a model is on the data. Lower is better.' },
+    { term: 'Mean squared error (MSE)', def: 'The average of the squared errors over all examples. A common loss.' },
+    { term: 'Learning (training)', def: 'Adjusting a model’s parameters to make the loss as small as possible.' },
+    { term: 'Parameter space', def: 'The space of all possible parameter settings. Each point is one complete model.' },
+    { term: 'Loss surface', def: 'The loss drawn over parameter space: a landscape whose lowest point is the best model.' },
+    { term: 'Generalisation', def: 'Making good predictions for inputs that were not among the training examples.' },
+  ],
+};

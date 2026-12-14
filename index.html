@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="en-GB">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AI from first principles</title>
+  <meta name="description" content="An interactive course on how modern AI is built, from fitting a straight line to transformers. Every interactive computes the real thing in your browser.">
+  <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="vendor/katex/katex.min.css">
+  <link rel="stylesheet" href="css/base.css">
+  <link rel="stylesheet" href="css/widgets.css">
+  <script>
+    // Set the theme before first paint, so there is no flash of the wrong colours.
+    (function () {
+      try {
+        var t = localStorage.getItem('ail.theme');
+        if (t !== 'light' && t !== 'dark') t = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+        document.documentElement.dataset.theme = t;
+      } catch (e) { document.documentElement.dataset.theme = 'light'; }
+    })();
+  </script>
+  <script defer src="vendor/katex/katex.min.js"></script>
+  <script type="module" src="js/app.js"></script>
+</head>
+<body>
+  <a class="skip-link" href="#app">Skip to content</a>
+  <header class="site-header">
+    <div class="site-header-inner">
+      <a class="brand" href="#/" aria-label="AI from first principles: home">
+        <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="3" fill="currentColor"/><path d="M6 10 C 11 26, 21 26, 26 10" fill="none" style="stroke:var(--brand-ink)" stroke-width="2.4" stroke-linecap="round"/><circle cx="16" cy="22" r="3" style="fill:var(--brand-ink)"/></svg>
+        <span class="brand-text">AI <span class="brand-light">from first principles</span></span>
+      </a>
+      <nav class="site-nav" aria-label="Main">
+        <a href="#/" data-nav="home">Curriculum</a>
+        <a href="#/glossary" data-nav="glossary">Glossary</a>
+        <button class="theme-toggle" id="theme-toggle" type="button" aria-label="Switch theme" title="Switch light / dark theme">
+          <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4.2"/><path d="M12 2.5v2.2M12 19.3v2.2M2.5 12h2.2M19.3 12h2.2M5.3 5.3l1.6 1.6M17.1 17.1l1.6 1.6M5.3 18.7l1.6-1.6M17.1 6.9l1.6-1.6"/></svg>
+          <svg class="icon-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8.5 8.5 0 1 1 9.5 4a6.8 6.8 0 0 0 10.5 10.5z"/></svg>
+        </button>
+      </nav>
+    </div>
+  </header>
+  <main id="app" tabindex="-1">
+    <noscript><p class="noscript">This site needs JavaScript: every lesson is built around live interactives.</p></noscript>
+  </main>
+  <footer class="site-footer">
+    <p>A personal course, built to be iterated on. Maths typeset with <a href="https://katex.org">KaTeX</a>. Progress is saved in this browser only.</p>
+  </footer>
+</body>
+</html>
