@@ -430,4 +430,6 @@ a.cmap-card:hover, a.cmap-card:focus-visible { border-color: var(--pc); box-shad
 /* Figure helper for static diagrams inside prose */
 .fig { margin: 1.6em 0; font-family: var(--font-ui); }
 .fig svg { display: block; width: 100%; height: auto; }
+.fig-pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 16px 40px; }
+.fig-pair svg { max-width: 380px; margin: 0 auto; }
 .fig figcaption { font-size: 14px; color: var(--muted); margin-top: 8px; text-align: center; }

@@ -17,20 +17,45 @@ const B_RANGE = [-10, 90];
 /* ------------------------------------------------------------------------ */
 
 function rulesFigure() {
-  const box = (x, y, w, text, kind) => `
-    <rect x="${x}" y="${y}" width="${w}" height="40" rx="9" style="fill:var(${kind === 'out' ? '--accent-soft' : '--surface-2'});stroke:var(${kind === 'out' ? '--accent' : '--border-strong'})"/>
-    <text x="${x + w / 2}" y="${y + 25}" text-anchor="middle" style="fill:var(--text);font:600 14px var(--font-ui)">${text}</text>`;
-  const arrowR = (x1, x2, y) => `<path d="M${x1} ${y} H${x2 - 6}" style="stroke:var(--muted)" stroke-width="1.8"/><path d="M${x2} ${y} l-8 -5 v10z" style="fill:var(--muted)"/>`;
-  return `<figure class="fig"><svg viewBox="0 0 640 170" role="img" aria-label="Traditional programming: rules and data go in, answers come out. Machine learning: data and answers go in, rules come out.">
-    <text x="0" y="22" style="fill:var(--muted);font:700 12px var(--font-ui);letter-spacing:.06em">ORDINARY PROGRAMMING</text>
-    ${box(0, 34, 120, 'Rules', 'in')}${box(130, 34, 120, 'Inputs', 'in')}${arrowR(258, 338, 54)}
-    ${box(344, 34, 170, 'Outputs', 'out')}
-    <text x="0" y="112" style="fill:var(--muted);font:700 12px var(--font-ui);letter-spacing:.06em">MACHINE LEARNING</text>
-    ${box(0, 124, 120, 'Inputs', 'in')}${box(130, 124, 120, 'Outputs', 'in')}${arrowR(258, 338, 144)}
-    ${box(344, 124, 170, 'Rules (a model)', 'out')}
-    <text x="524" y="149" style="fill:var(--muted);font:italic 13px var(--font-prose)">…that also work</text>
-    <text x="524" y="166" style="fill:var(--muted);font:italic 13px var(--font-prose)">on new inputs</text>
-  </svg><figcaption>Machine learning runs programming backwards: from examples to a rule.</figcaption></figure>`;
+  // Two small plots of the same 24 students. The line is the real least-squares fit.
+  const { w, b } = leastSquares(moments(revision));
+  const L = 34, R = 290, T = 72, B = 222;
+  const X = (hours) => L + (hours / 10) * (R - L);
+  const Y = (mark) => B - (mark / 100) * (B - T);
+  const mono = (weight = 500) => `font:${weight} 11px var(--font-mono);letter-spacing:.06em`;
+  const txt = (x, y, s, style, anchor = 'start') => `<text x="${x}" y="${y}" text-anchor="${anchor}" style="${style}">${s}</text>`;
+  const muted = `fill:var(--muted);${mono()}`;
+
+  const panel = (kicker, title, aria, body) => `<svg viewBox="0 0 300 262" role="img" aria-label="${aria}">
+    ${txt(0, 14, kicker, `fill:var(--muted);${mono()}`)}
+    ${txt(0, 35, title, 'fill:var(--text);font:600 15px var(--font-ui)')}
+    <path d="M${L} ${T - 4} V${B} H${R + 4}" style="fill:none;stroke:var(--border-strong)" stroke-width="1"/>
+    ${txt(L - 6, 60, 'MARK', muted)}
+    ${txt(L - 6, Y(0) + 4, '0', muted, 'end')}${txt(L - 6, Y(100) + 4, '100', muted, 'end')}
+    ${txt(X(0), B + 16, '0', muted, 'middle')}${txt(X(10), B + 16, '10', muted, 'middle')}
+    ${txt(R + 4, B + 34, 'HOURS REVISED', muted, 'end')}
+    ${body}
+  </svg>`;
+
+  const fit = `<line x1="${X(0)}" y1="${Y(b)}" x2="${X(10)}" y2="${Y(10 * w + b)}" style="stroke:var(--c-teal)" stroke-width="2.5" stroke-linecap="round"/>`;
+
+  const hx = 4, hy = w * hx + b;
+  const given = panel('ORDINARY PROGRAMMING', 'The line is given',
+    `Ordinary programming: a rule, drawn as a line, is given. An input of ${hx} hours is read off the line as a mark of ${Math.round(hy)}.`,
+    `${fit}
+    <path d="M${X(hx)} ${B} V${Y(hy)} H${L}" style="fill:none;stroke:var(--muted)" stroke-width="1.2" stroke-dasharray="3 3"/>
+    <circle cx="${X(hx)}" cy="${Y(hy)}" r="5" style="fill:var(--c-teal)"/>
+    ${txt(X(hx), B + 16, hx, `fill:var(--text);${mono(600)}`, 'middle')}
+    ${txt(L - 6, Y(hy) + 4, Math.round(hy), `fill:var(--c-teal);${mono(600)}`, 'end')}`);
+
+  const dots = revision.x.map((h, i) => `<circle cx="${X(h).toFixed(1)}" cy="${Y(revision.y[i]).toFixed(1)}" r="4.2" style="fill:var(--c-magenta)" fill-opacity="0.85"/>`).join('');
+  const found = panel('MACHINE LEARNING', 'The dots are given',
+    `Machine learning: ${revision.n} example students, drawn as dots, are given. The line through them has to be found.`,
+    `${dots}${fit}
+    ${txt(R, Y(10 * w + b) - 10, 'FOUND', `fill:var(--c-teal);${mono(600)}`, 'end')}`);
+
+  return `<figure class="fig"><div class="fig-pair">${given}${found}</div>
+  <figcaption>Ordinary programming starts with the rule, here a line, and reads answers off it. Machine learning starts with examples, the dots, and has to find the line.</figcaption></figure>`;
 }
 
 /* ------------------------------------------------------------------------ */
